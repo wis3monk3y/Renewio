@@ -13,10 +13,16 @@ Repos transferred to the pseudonym account; commit authors rewritten to the cano
 - **Tested locally** (native tools via Homebrew: gitleaks 8.30.1, semgrep 1.188.0, osv-scanner 2.7.1; adapters download Linux binaries and are unusable on macOS): insecure fixture + synthetic IPA → `review_required` (gitleaks `github-pat` at `Secrets.swift:6`, ipa_light ATS + beacon URL); hash mismatch → exit 1 fail-closed before normalize; clean source + clean IPA → `checks_passed` with report digest. All 7 adapters ran; `incomplete` returned when tools failed.
 - GHA (ubuntu) path unaffected — it uses the same scripts where Linux binaries work.
 
+## README visual storefront (2026-12-05)
+
+- **Pattern:** GymMane-style image funnel — cinematic banner → icon → badges/CTA → six designed feature cards (copy baked into the art) → collapsed plain screenshots → feature table → how it works / download / details.
+- **Creatives:** [`docs/screenshots/banner.png`](docs/screenshots/banner.png) (1720×680) plus [`docs/screenshots/store/`](docs/screenshots/store/) (`01-hero` … `06-privacy`, 720×960). Cards composite the real demo UI (`popover` / `app-card` / `settings`) into Minimalist Dark frames with amber accents; security + privacy cards are designed panels (no fake UI chrome).
+- **README:** [README.md](README.md) rewritten as a product storefront; plain 1:1 shots live under `<details>`; technical setup stays in collapsed sections.
+
 ## App icon + README pitch (2026-12-03)
 
 - **Icon:** full-bleed opaque 1024 master in [`Renewio/Resources/renewio-icon-1024.png`](Renewio/Resources/renewio-icon-1024.png) — slate gradient (#1C1C27 → #0E0E15), amber renewal ring + clock hand/dot (#F59E0B), 8% white hairline. No baked squircle (old PNG had pure-white corners at 255,255,255 — the "white sides" in Launchpad); glyph fills ~70% of safe area and stays legible at 16px. Regenerated into `AppIcon.iconset/`, `Assets.xcassets/AppIcon.appiconset/`, and `AppIcon.icns` (rebuilt via embedded-PNG `icns` writer; `iconutil` rejects this iconset on macOS 27 with "Invalid Iconset"). Menu-bar normal state switched to `arrow.clockwise.circle` to echo the single-loop tile.
-- **README:** rewritten as a visual elevator pitch — new icon hero → real 1:1 popover screenshot → 3-step How it works → app-card + settings close-ups → Install → 4 collapsed `<details>` sections. Visible copy ~200 words (target <350). Technical/security detail above the fold is intentionally absent; see Security section below + [README.md](README.md) details.
+- **README (superseded by 2026-12-05 storefront):** was icon hero → 1:1 popover → How it works → close-ups → Install → collapsed details.
 - **Screenshots (real app, fake demo config):** [`docs/screenshots/popover.png`](docs/screenshots/popover.png) (Living Room TV · Nuvio TV Active 4d 1h · Aether TV Renew soon 1d 11h · Renew all), [`docs/screenshots/app-card.png`](docs/screenshots/app-card.png), [`docs/screenshots/settings.png`](docs/screenshots/settings.png) (top section only; discovered-device rows cropped to avoid real names/UDIDs), [`docs/screenshots/icon.png`](docs/screenshots/icon.png) (256px README hero). Demo config used `DEMO_TEAM_ID` / `demo-tv-01` / `com.demo.*`; real `~/Library/Application Support/Renewio/config.json` backed up first and restored byte-identical after capture (sha256 `5c53d10a...` before and after).
 
 ## Shared security verification (Supabase + GHA)
