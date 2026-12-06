@@ -602,6 +602,80 @@ download_ipa() {
   prune_cached_ipas
 }
 
+stash_cached_profiles() {
+  local team_id="$1"
+  local bundle_id="$2"
+  local backup_dir="$3"
+  rm -rf "$backup_dir"
+  mkdir -p "$backup_dir"
+
+  python3 - "$team_id" "$bundle_id" "$backup_dir" <<'PY'
+import json, pathlib, plistlib, shutil, sys
+
+team_id, bundle_id, backup_dir = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+profile_dirs = [
+    pathlib.Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
+    pathlib.Path.home() / "Library/MobileDevice/Provisioning Profiles",
+]
+
+moved = []
+for d in profile_dirs:
+    if not d.is_dir():
+        continue
+    for f in sorted(d.glob("*.mobileprovision")):
+        try:
+            data = f.read_bytes()
+            start = data.find(b"<?xml")
+            end = data.find(b"</plist>")
+            if start == -1 or end == -1:
+                continue
+            prof = plistlib.loads(data[start : end + len(b"</plist>")])
+            ents = prof.get("Entitlements") or {}
+            app_id = ents.get("application-identifier") or ""
+            teams = prof.get("TeamIdentifier") or []
+            if isinstance(teams, str):
+                teams = [teams]
+            suffix = app_id.split(".", 1)[1] if "." in app_id else ""
+            matches = (app_id == f"{team_id}.{bundle_id}") or (
+                team_id in teams and suffix == bundle_id and "*" not in app_id
+            )
+            if not matches:
+                continue
+            dest = backup_dir / f"{len(moved)}_{f.name}"
+            shutil.move(str(f), str(dest))
+            moved.append({"src": str(f), "backup": str(dest)})
+        except Exception:
+            continue
+
+if moved:
+    (backup_dir / "manifest.json").write_text(json.dumps(moved))
+print(len(moved))
+PY
+}
+
+restore_cached_profiles() {
+  local backup_dir="$1"
+  [[ -f "$backup_dir/manifest.json" ]] || return 0
+
+  python3 - "$backup_dir/manifest.json" <<'PY'
+import json, pathlib, shutil, sys
+
+manifest = pathlib.Path(sys.argv[1])
+try:
+    entries = json.loads(manifest.read_text())
+except Exception:
+    entries = []
+
+for item in entries:
+    src = pathlib.Path(item["src"])
+    backup = pathlib.Path(item["backup"])
+    if backup.exists() and not src.exists():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(backup), str(src))
+PY
+  rm -rf "$backup_dir"
+}
+
 refresh_signing() {
   stage "provision" "Refreshing signing profile"
   [[ -n "$TEAM_ID" ]] || fail "No Team ID configured. Open Settings and set your Xcode Team ID."
@@ -617,6 +691,16 @@ refresh_signing() {
   rm -rf "$derived"
   mkdir -p "$derived"
 
+  # Xcode's automatic signing reuses any still-valid cached profile until it expires.
+  # Stash cached profiles for this exact Team + Bundle ID so Apple issues a fresh
+  # signing window on every renew; restore them automatically if xcodebuild fails.
+  local profile_backup="$WORK_DIR/profile-backup"
+  local stashed_profiles=0
+  stashed_profiles="$(stash_cached_profiles "$TEAM_ID" "$BUNDLE_ID" "$profile_backup" 2>/dev/null || echo 0)"
+  if [[ "$stashed_profiles" -gt 0 ]]; then
+    info "Cleared ${stashed_profiles} cached provisioning profile(s) for ${BUNDLE_ID} to request a fresh signing window."
+  fi
+
   # Prefer the concrete paired device so Apple registers it on first use.
   # generic/platform=* fails with "team has no devices" until that happens.
   local destination="$XCODE_DESTINATION"
@@ -625,29 +709,12 @@ refresh_signing() {
   fi
 
   local build_log="$WORK_DIR/xcodebuild.log"
-  set +e
-  /usr/bin/xcodebuild \
-    -project "$STUB_ROOT/ProvisioningStub.xcodeproj" \
-    -scheme "$STUB_SCHEME" \
-    -configuration Debug \
-    -destination "$destination" \
-    -derivedDataPath "$derived" \
-    DEVELOPMENT_TEAM="$TEAM_ID" \
-    PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
-    CODE_SIGN_STYLE=Automatic \
-    -allowProvisioningUpdates \
-    -allowProvisioningDeviceRegistration \
-    build >"$build_log" 2>&1
-  rc=$?
-
-  # Fall back to generic destination if the device-specific one is flaky.
-  if [[ $rc -ne 0 && -n "$DEVICE_ID" && "$destination" != "$XCODE_DESTINATION" ]]; then
-    info "Device-specific provisioning failed; retrying with ${XCODE_DESTINATION}."
+  run_stub_build() {
     /usr/bin/xcodebuild \
       -project "$STUB_ROOT/ProvisioningStub.xcodeproj" \
       -scheme "$STUB_SCHEME" \
       -configuration Debug \
-      -destination "$XCODE_DESTINATION" \
+      -destination "$1" \
       -derivedDataPath "$derived" \
       DEVELOPMENT_TEAM="$TEAM_ID" \
       PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
@@ -655,9 +722,36 @@ refresh_signing() {
       -allowProvisioningUpdates \
       -allowProvisioningDeviceRegistration \
       build >"$build_log" 2>&1
+  }
+
+  set +e
+  run_stub_build "$destination"
+  rc=$?
+
+  # Fall back to generic destination if the device-specific one is flaky.
+  if [[ $rc -ne 0 && -n "$DEVICE_ID" && "$destination" != "$XCODE_DESTINATION" ]]; then
+    info "Device-specific provisioning failed; retrying with ${XCODE_DESTINATION}."
+    run_stub_build "$XCODE_DESTINATION"
     rc=$?
   fi
+
+  if [[ $rc -ne 0 && "$stashed_profiles" -gt 0 ]]; then
+    restore_cached_profiles "$profile_backup"
+    if grep -qiE 'offline|network|timed out|Could not connect|Cannot connect|Couldn.?t communicate|Unable to contact|NSURLErrorDomain' "$build_log"; then
+      info "Apple provisioning servers unreachable; retrying with restored cached profile."
+      run_stub_build "$destination"
+      rc=$?
+      if [[ $rc -ne 0 && -n "$DEVICE_ID" && "$destination" != "$XCODE_DESTINATION" ]]; then
+        run_stub_build "$XCODE_DESTINATION"
+        rc=$?
+      fi
+    fi
+  fi
   set -e
+
+  if [[ $rc -eq 0 ]]; then
+    rm -rf "$profile_backup"
+  fi
 
   if [[ $rc -ne 0 ]]; then
     local hint
